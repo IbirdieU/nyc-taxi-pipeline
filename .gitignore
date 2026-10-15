@@ -1,0 +1,11 @@
+# Databricks
+.databricks/
+
+# Data 
+*.parquet
+*.csv
+data/
+
+# Local secrets
+.env
+*.secret
