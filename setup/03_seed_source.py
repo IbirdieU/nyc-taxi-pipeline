@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
 # MAGIC # NYC-5: Seed Azure SQL from TLC files in the landing volume
 # MAGIC
@@ -9,7 +13,7 @@
 # MAGIC | --- | --- |
 # MAGIC | `month` | File month to load, e.g. `2025-01` |
 # MAGIC | `load_zones` | `true` to (re)load `taxi_zones` (truncate + insert) |
-# MAGIC | `sample_fraction` | `1.0` = full month; lower it if the load is too slow or uses too much free-tier compute |
+# MAGIC | `sample_fraction` | `0.1` = lower from 1.0 because the load is too slow from free tier |
 # MAGIC | `force` | `true` to insert even if this month already has rows (creates duplicates) |
 # MAGIC
 # MAGIC `trip_id`, `created_at`, `updated_at` are filled by Azure SQL (IDENTITY / DEFAULT).
@@ -18,7 +22,7 @@
 
 dbutils.widgets.text("month", "2025-01")
 dbutils.widgets.dropdown("load_zones", "true", ["true", "false"])
-dbutils.widgets.text("sample_fraction", "1.0")
+dbutils.widgets.text("sample_fraction", "0.1")
 dbutils.widgets.dropdown("force", "false", ["true", "false"])
 
 MONTH = dbutils.widgets.get("month")
@@ -151,14 +155,14 @@ import time
 before = read_sql("SELECT COUNT_BIG(*) AS n FROM dbo.taxi_trips").first()["n"]
 t0 = time.time()
 
-# Few partitions = few parallel connections: free-tier DB has at most 4 vCores
-write_sql(trips.repartition(4), "dbo.taxi_trips", mode="append")
+write_sql(trips.repartition(8), "dbo.taxi_trips", mode="append")
 
 elapsed = time.time() - t0
 after = read_sql("SELECT COUNT_BIG(*) AS n FROM dbo.taxi_trips").first()["n"]
 inserted = after - before
 print(f"Inserted {inserted:,} rows in {elapsed/60:.1f} min ({inserted/elapsed:,.0f} rows/s)")
 assert inserted == n_src, f"Row count mismatch: source={n_src}, inserted={inserted}"
+print(f"Done: month={MONTH}, rows={n_src:,}, minutes={elapsed/60:.1f}")
 
 # COMMAND ----------
 
@@ -178,5 +182,3 @@ display(read_sql("""
            MAX(updated_at)         AS max_updated_at
     FROM dbo.taxi_trips
 """))
-
-print(f"Done: month={MONTH}, rows={n_src:,}, minutes={elapsed/60:.1f}")
