@@ -38,29 +38,29 @@ spark.conf.set("spark.sql.session.timeZone", "UTC")
 BASE = "/Volumes/nyc_taxi/landing/tlc_files"
 
 cfg = json.loads(dbutils.secrets.get("nyc-taxi", "azure-sql"))
-JDBC_URL = (
-    f"jdbc:sqlserver://{cfg['host']}:{cfg['port']};"
-    f"database={cfg['database']};encrypt=true;trustServerCertificate=false;"
-    "loginTimeout=90;"  # serverless DB may need time to resume from auto-pause
-)
-JDBC_PROPS = {
+
+# Serverless compute only allows writes through the built-in "sqlserver"
+# data source, not the generic "jdbc" one (UNSUPPORTED_DATA_SOURCE_WRITE).
+SQL_OPTS = {
+    "host": cfg["host"],
+    "port": cfg["port"],
+    "database": cfg["database"],
     "user": cfg["user"],
     "password": cfg["password"],
-    "driver": "com.microsoft.sqlserver.jdbc.SQLServerDriver",
 }
 
 def read_sql(query: str):
     """Run a SELECT against Azure SQL and return a DataFrame."""
-    return spark.read.jdbc(JDBC_URL, f"({query}) AS q", properties=JDBC_PROPS)
+    return (spark.read.format("sqlserver")
+                 .options(**SQL_OPTS)
+                 .option("query", query)
+                 .load())
 
 def write_sql(df, table: str, mode: str = "append", truncate: bool = False):
     """Write a DataFrame into an existing Azure SQL table (keeps our DDL)."""
-    (df.write.format("jdbc")
-       .option("url", JDBC_URL)
+    (df.write.format("sqlserver")
+       .options(**SQL_OPTS)
        .option("dbtable", table)
-       .option("user", cfg["user"])
-       .option("password", cfg["password"])
-       .option("driver", JDBC_PROPS["driver"])
        .option("batchsize", 10000)
        .option("truncate", str(truncate).lower())  # overwrite = TRUNCATE, not DROP
        .mode(mode)
