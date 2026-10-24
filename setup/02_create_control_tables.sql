@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS table_config (
   source_schema     STRING    NOT NULL COMMENT 'Schema in Azure SQL (dbo)',
   source_table      STRING    NOT NULL COMMENT 'Table in Azure SQL',
   load_type         STRING    NOT NULL COMMENT 'FULL = reload everything; MERGE = incremental by watermark + upsert by primary key',
-  primary_key       STRING             COMMENT 'Upsert / dedup key; NULL for FULL loads',
+  primary_key       STRING             COMMENT 'Business key: MERGE / dedup key for incremental tables, uniqueness check for all',
   watermark_column  STRING             COMMENT 'Column used for incremental extract; NULL for FULL loads',
   bronze_table      STRING    NOT NULL COMMENT 'Target bronze table (schema.table)',
   silver_table      STRING    NOT NULL COMMENT 'Target silver table (schema.table)',
@@ -45,7 +45,7 @@ USING (
   SELECT * FROM VALUES
     ('taxi_trips', 'dbo', 'taxi_trips', 'MERGE', 'trip_id', 'updated_at',
      'bronze.taxi_trips', 'silver.taxi_trips', true),
-    ('taxi_zones', 'dbo', 'taxi_zones', 'FULL',  NULL,      NULL,
+    ('taxi_zones', 'dbo', 'taxi_zones', 'FULL',  'LocationID',      NULL,
      'bronze.taxi_zones', 'silver.taxi_zones', true)
   AS s(table_name, source_schema, source_table, load_type, primary_key, watermark_column,
        bronze_table, silver_table, active)
