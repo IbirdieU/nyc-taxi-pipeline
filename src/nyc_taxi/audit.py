@@ -1,7 +1,7 @@
 """Audit log in control.pipeline_runs: one row per batch x table x layer.
 
 Uses parameterised SQL (:name markers), so error messages with quotes or
-newlines cannot break the statement (a bug in the Banking Project).
+newlines cannot break the statement
 """
 from __future__ import annotations
 
