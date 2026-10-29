@@ -36,11 +36,6 @@ spark.conf.set("spark.sql.session.timeZone", "UTC")
 
 conn = load_connection(dbutils, SECRET_SCOPE, SECRET_KEY)
 
-batch_id = dbutils.jobs.taskValues.get(taskKey=INIT_TASK_KEY, key="batch_id",
-                                       default=None, debugValue=None)
-plan = dbutils.jobs.taskValues.get(taskKey=INIT_TASK_KEY, key="tables",
-                                   default=None, debugValue=None)
-
 # Task values from init_batch. default / debugValue must not be None:
 #   debugValue -> returned when the notebook runs outside a job (interactive)
 #   default    -> returned inside a job when init_batch values are not found
