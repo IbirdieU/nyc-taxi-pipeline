@@ -41,7 +41,22 @@ batch_id = dbutils.jobs.taskValues.get(taskKey=INIT_TASK_KEY, key="batch_id",
 plan = dbutils.jobs.taskValues.get(taskKey=INIT_TASK_KEY, key="tables",
                                    default=None, debugValue=None)
 
-if batch_id is None or plan is None:          # interactive run without init_batch
+# Task values from init_batch. default / debugValue must not be None:
+#   debugValue -> returned when the notebook runs outside a job (interactive)
+#   default    -> returned inside a job when init_batch values are not found
+MISSING = "__MISSING__"
+ 
+batch_id = dbutils.jobs.taskValues.get(taskKey=INIT_TASK_KEY, key="batch_id",
+                                       default=MISSING, debugValue="")
+plan = dbutils.jobs.taskValues.get(taskKey=INIT_TASK_KEY, key="tables",
+                                   default=MISSING, debugValue=[])
+ 
+if MISSING in (batch_id, plan):               # inside a job, but init_batch values not found
+    raise RuntimeError(
+        f"Task values from '{INIT_TASK_KEY}' not found: check the task key and dependencies in the job"
+    )
+
+if not batch_id or not plan:                  # interactive run without init_batch
     batch_id = "debug_" + new_batch_id()
     plan = build_plan(spark, conn)
     print("No task values found: built a debug plan")
