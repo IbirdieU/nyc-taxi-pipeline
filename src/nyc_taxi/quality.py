@@ -4,8 +4,12 @@ A rule is a Spark SQL expression that is TRUE when a row is BAD.
 - reject: the row goes to the quarantine table instead of Silver
 - warn:   the row goes to Silver and is counted in pipeline_runs.rows_warned
 
-Rules are defined per table (silver column names). The thresholds are set from
-the source profiling notebook (analysis/01_source_profiling) in NYC-19.
+Rules are defined per table and use Silver column names. Levels and thresholds
+come from the source profiling notebook (analysis/01_source_profiling):
+
+- Reject only rows that are physically impossible or cannot be joined downstream.
+- Warn on rows that look odd but have a business explanation, e.g. negative
+  totals are refunds / disputes and must stay so revenue nets out correctly.
 """
 from __future__ import annotations
 
@@ -23,10 +27,79 @@ class Rule:
     level: str         # reject | warn
 
 
-# Filled in NYC-19 from the profiling findings. Empty = every row passes.
+# Valid TLC zone ids. Rules are row-level, so a range check replaces a join
+# with taxi_zones. Update if TLC adds zones.
+MIN_ZONE_ID, MAX_ZONE_ID = 1, 265
+UNKNOWN_ZONE_IDS = (264, 265)        # TLC codes for "Unknown" / "Outside of NYC"
+KNOWN_VENDOR_IDS = (1, 2, 6, 7)
+
+
+def _in(values: tuple) -> str:
+    return ", ".join(str(v) for v in values)
+
+
+TRIP_RULES: list[Rule] = [
+    # --- reject -----------------------------------------------------------
+    Rule("pickup_null",
+         "pickup_datetime IS NULL OR dropoff_datetime IS NULL",
+         REJECT),
+    Rule("dropoff_before_pickup",
+         "dropoff_datetime < pickup_datetime",
+         REJECT),
+    # pickup is NYC local time, source_created_at is UTC: allow one day of slack
+    Rule("pickup_out_of_range",
+         "pickup_datetime < TIMESTAMP '2009-01-01' "
+         "OR pickup_datetime > source_created_at + INTERVAL 1 DAY",
+         REJECT),
+    Rule("invalid_location_id",
+         f"pu_location_id NOT BETWEEN {MIN_ZONE_ID} AND {MAX_ZONE_ID} "
+         f"OR do_location_id NOT BETWEEN {MIN_ZONE_ID} AND {MAX_ZONE_ID}",
+         REJECT),
+
+    # --- warn -------------------------------------------------------------
+    # Refunds / disputes: kept so they offset the original charge
+    Rule("negative_total",
+         "total_amount < 0",
+         WARN),
+    # Mostly Flex Fare (payment_type 0) from vendor 2: fare_amount is not
+    # reliable there, total_amount is. Gold revenue uses total_amount.
+    Rule("fare_total_sign_mismatch",
+         "fare_amount < 0 AND total_amount >= 0",
+         WARN),
+    Rule("zero_distance",
+         "trip_distance = 0",
+         WARN),
+    Rule("distance_over_100mi",
+         "trip_distance > 100",
+         WARN),
+    Rule("zero_duration",
+         "dropoff_datetime = pickup_datetime",
+         WARN),
+    Rule("duration_over_24h",
+         "dropoff_datetime > pickup_datetime + INTERVAL 24 HOURS",
+         WARN),
+    Rule("passenger_out_of_range",
+         "passenger_count = 0 OR passenger_count > 6",
+         WARN),
+    Rule("unknown_zone",
+         f"pu_location_id IN ({_in(UNKNOWN_ZONE_IDS)}) "
+         f"OR do_location_id IN ({_in(UNKNOWN_ZONE_IDS)})",
+         WARN),
+    Rule("ratecode_unknown",
+         "ratecode_id = 99",
+         WARN),
+    Rule("unknown_vendor",
+         f"vendor_id NOT IN ({_in(KNOWN_VENDOR_IDS)})",
+         WARN),
+    # Flex Fare rows have these columns null by design; other payment types should not
+    Rule("unexpected_null_non_flex",
+         "payment_type <> 0 AND passenger_count IS NULL",
+         WARN),
+]
+
 RULES: dict[str, list[Rule]] = {
-    "taxi_trips": [],
-    "taxi_zones": [],
+    "taxi_trips": TRIP_RULES,
+    "taxi_zones": [],          # small lookup table: uniqueness check in silver is enough
 }
 
 
@@ -45,6 +118,10 @@ def apply_rules(df: DataFrame, rules: list[Rule]) -> tuple[DataFrame, DataFrame]
     rejected = rows breaking at least one reject rule; column _dq_failed_rules lists them
     A rule expression that evaluates to NULL counts as passed.
     """
+    unknown = {r.level for r in rules} - {REJECT, WARN}
+    if unknown:
+        raise ValueError(f"Unknown rule level(s): {unknown}")
+
     rejects = [r for r in rules if r.level == REJECT]
     warns = [r for r in rules if r.level == WARN]
 
