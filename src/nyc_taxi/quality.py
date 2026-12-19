@@ -46,7 +46,13 @@ TRIP_RULES: list[Rule] = [
     Rule("dropoff_before_pickup",
          "dropoff_datetime < pickup_datetime",
          REJECT),
-    # pickup is NYC local time, source_created_at is UTC: allow one day of slack
+    # Impossible times, whatever batch the row arrives in. A batch mixes new, updated
+    # and late trips from any month, so there is no "wrong month" rule.
+    # - before 2009: TLC yellow taxi data starts in 2009 (catches meter resets)
+    # - after the row was inserted at the source: a trip cannot happen after it
+    #   was recorded (catches wrong years). The +1 day is a tolerance for clock
+    #   skew between the meter and the source system, not a timezone fix: NYC
+    #   local time is behind UTC, so normal trips never reach this bound.
     Rule("pickup_out_of_range",
          "pickup_datetime < TIMESTAMP '2009-01-01' "
          "OR pickup_datetime > source_created_at + INTERVAL 1 DAY",
