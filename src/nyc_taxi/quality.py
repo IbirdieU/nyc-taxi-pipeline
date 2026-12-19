@@ -32,6 +32,10 @@ class Rule:
 MIN_ZONE_ID, MAX_ZONE_ID = 1, 265
 UNKNOWN_ZONE_IDS = (264, 265)        # TLC codes for "Unknown" / "Outside of NYC"
 KNOWN_VENDOR_IDS = (1, 2, 6, 7)
+FLEX_FARE = 0                        # payment_type for upfront (app-agreed) fares
+# Columns that Flex Fare trips leave null because there is no meter reading.
+FLEX_NULL_COLUMNS = ("passenger_count", "ratecode_id", "store_and_fwd_flag",
+                     "congestion_surcharge", "airport_fee")
 
 
 def _in(values: tuple) -> str:
@@ -97,9 +101,15 @@ TRIP_RULES: list[Rule] = [
     Rule("unknown_vendor",
          f"vendor_id NOT IN ({_in(KNOWN_VENDOR_IDS)})",
          WARN),
-    # Flex Fare rows have these columns null by design; other payment types should not
+    # Flex Fare has the FLEX_NULL_COLUMNS null by design: 540,149 rows in the January
+    # 2025 profiling had all five null together, and every one was Flex Fare
+    # (analysis/01_source_profiling, NYC-44). Any of them null on another payment type
+    # means the source changed. All five are checked, so the rule does not rely on
+    # them always being null together. Warn, not reject: the trip and its amounts
+    # are still valid.
     Rule("unexpected_null_non_flex",
-         "payment_type <> 0 AND passenger_count IS NULL",
+         f"payment_type <> {FLEX_FARE} AND ("
+         + " OR ".join(f"{c} IS NULL" for c in FLEX_NULL_COLUMNS) + ")",
          WARN),
 ]
 
