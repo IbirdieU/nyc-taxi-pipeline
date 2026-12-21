@@ -3,7 +3,8 @@
 Incremental Medallion pipeline: Azure SQL → Databricks (Delta Lake) with watermark,
 MERGE, data quality, and audit logging, using NYC TLC Yellow Taxi data.
 
-> **Status:** Work in progress — source system seeded; ingestion pipeline in development.
+> **Status:** Work in progress — Bronze, Silver (with data quality) and Gold dimensions / fact
+> are built and tested; summaries, orchestration and end-to-end test runs are next.
 
 ## Architecture
 TODO: diagram
@@ -21,6 +22,7 @@ PySpark · Spark SQL · Unity Catalog
 | `setup/` | One-time Databricks setup notebooks (run in order) |
 | `pipeline/` | Pipeline notebooks run by the Databricks Job |
 | `src/nyc_taxi/` | Reusable pipeline logic |
+| `analysis/` | Source profiling used to set the data quality rules |
 | `tests/` | Unit tests |
 
 ## Setup
@@ -35,6 +37,41 @@ sample of each month (~350k trips/month, fixed seed) — see *Lessons learned* f
 
 ## Results
 TODO
+
+## Environments and test data
+
+This project runs in a **single development environment**: one Azure SQL database
+(free offer) and one Unity Catalog catalog (`nyc_taxi`) in Databricks Free Edition.
+
+The scripts in `source_sql/simulation/` change source data **on purpose** to test the
+pipeline end to end:
+
+| Script | What it changes | Effect on Gold |
+| --- | --- | --- |
+| `01_update_trips.sql` | +1.00 tip on 1,000 card trips | ~+1,000 USD |
+| `02_insert_bad_rows.sql` | 5 synthetic rows: 3 rejected, 2 warned | 2 extra trips, -6.50 USD |
+
+Every simulated change is logged in `dbo.simulation_log` (`sim_run`, `change_type`,
+`trip_id`), so test rows can be identified in every layer. Together with the 10% sample,
+this means Gold figures demonstrate pipeline correctness, not real business totals.
+
+**In a production setup:**
+- Unit tests run on in-memory DataFrames (no database).
+- End-to-end tests with synthetic data run in a separate dev / staging environment
+  (its own source database and catalog); production holds real data only.
+- The same code is promoted between environments by CI/CD, changing only configuration
+  (catalog name, secrets), e.g. Databricks Asset Bundle targets.
+
+## Known limitations
+
+- **Hard deletes are not captured.** Extraction is driven by `updated_at`, and a deleted
+  row has no `updated_at` to read, so a row deleted in the source stays in Silver and
+  Gold. Options: soft deletes in the source (`is_deleted` moves `updated_at`), SQL Server
+  Change Tracking / CDC, or a periodic key reconciliation between source and Silver.
+- **Single environment.** The catalog name is a constant in `src/nyc_taxi/config.py`;
+  it should come from configuration so the same code can target dev and prod.
+- **Warnings are counted, not stored per row.** `pipeline_runs.rows_warned` counts rows
+  that broke at least one warn rule; the rule names are not kept in Silver.
 
 ## Lessons learned
 
