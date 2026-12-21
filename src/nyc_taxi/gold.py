@@ -5,7 +5,7 @@ Trip times are NYC local time, so dates in Gold are NYC business dates.
 """
 from __future__ import annotations
 
-from pyspark.sql import DataFrame, functions as F
+from pyspark.sql import DataFrame, Window, functions as F
 
 from .config import CATALOG
 from .quality import UNKNOWN_ZONE_IDS
@@ -105,6 +105,70 @@ def load_fact_trips(spark, batch_id: str) -> dict:
     return {"rows_read": rows_read,
             "rows_written": m["inserted"] + m["updated"],
             "detail": f"inserted={m['inserted']:,}, updated={m['updated']:,}"}
+
+
+# --- Summaries (NYC-24, NYC-25) ---------------------------------------------------
+# Rebuilt in full from gold.fact_trips every run: the fact is small enough, and a full
+# rebuild is always consistent with the fact, even when an update moves a trip to
+# another date or zone. At larger scale, recompute only the affected dates with
+# replaceWhere (see the walkthrough).
+#
+# Counting conventions, shared by both summaries:
+# - trips      = rows that are not reversals (a refund row is not a new trip)
+# - reversals  = rows with total_amount < 0
+# - net_revenue = SUM(total_amount) over ALL rows, so refunds offset their charges
+# - averages of distance / duration use trips only
+
+def _trip_metrics() -> list:
+    """Aggregations shared by the summary tables (see conventions above)."""
+    trip, rev = ~F.col("is_reversal"), F.col("is_reversal")
+    return [
+        F.count(F.when(trip, 1)).alias("trips"),
+        F.count(F.when(rev, 1)).alias("reversals"),
+        F.sum("total_amount").alias("net_revenue"),
+        F.coalesce(F.sum(F.when(rev, F.col("total_amount"))), F.lit(0)).alias("reversal_amount"),
+        F.sum("tip_amount").alias("tips"),
+    ]
+
+
+def build_daily_trip_summary(spark) -> DataFrame:
+    """One row per NYC business date (pickup date) with volume and revenue."""
+    trip = ~F.col("is_reversal")
+    daily = (spark.table(f"{GOLD}.fact_trips")
+             .groupBy(F.col("pickup_date_key").alias("date_key"))
+             .agg(*_trip_metrics(),
+                  F.sum(F.when(trip, F.col("passenger_count"))).alias("passengers"),
+                  F.round(F.avg(F.when(trip, F.col("trip_distance"))), 2).alias("avg_distance_mi"),
+                  F.round(F.avg(F.when(trip, F.col("duration_min"))), 2).alias("avg_duration_min")))
+    dates = spark.table(f"{GOLD}.dim_date").select("date_key", "date", "day_name", "is_weekend")
+    return (daily.join(dates, "date_key", "left")
+            .withColumn("avg_revenue_per_trip",
+                        F.round(F.col("net_revenue") / F.nullif(F.col("trips"), F.lit(0)), 2))
+            .select("date_key", "date", "day_name", "is_weekend",
+                    "trips", "reversals", "passengers", "avg_distance_mi", "avg_duration_min",
+                    "net_revenue", "reversal_amount", "tips", "avg_revenue_per_trip"))
+
+
+def build_zone_revenue(spark) -> DataFrame:
+    """One row per month x pickup zone, with revenue rank and share within the month."""
+    by_zone = (spark.table(f"{GOLD}.fact_trips")
+               .withColumn("month_key", F.floor(F.col("pickup_date_key") / 100).cast("int"))
+               .groupBy("month_key", "pu_location_id")
+               .agg(*_trip_metrics()))
+    zones = (spark.table(f"{GOLD}.dim_zone")
+             .select(F.col("location_id").alias("pu_location_id"),
+                     "borough", "zone", "service_zone", "is_unknown"))
+    month = Window.partitionBy("month_key")
+    return (by_zone.join(zones, "pu_location_id", "left")
+            .withColumn("avg_revenue_per_trip",
+                        F.round(F.col("net_revenue") / F.nullif(F.col("trips"), F.lit(0)), 2))
+            .withColumn("revenue_share",
+                        F.round(F.col("net_revenue") / F.sum("net_revenue").over(month), 6))
+            .withColumn("revenue_rank",
+                        F.dense_rank().over(month.orderBy(F.desc("net_revenue"))))
+            .select("month_key", "pu_location_id", "borough", "zone", "service_zone",
+                    "is_unknown", "trips", "reversals", "net_revenue", "reversal_amount",
+                    "tips", "avg_revenue_per_trip", "revenue_share", "revenue_rank"))
 
 
 def overwrite_gold(df: DataFrame, target: str) -> int:
