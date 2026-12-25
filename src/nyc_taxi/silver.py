@@ -98,8 +98,14 @@ def overwrite(df: DataFrame, target: str) -> int:
     return df.count()
 
 
-def append_quarantine(df: DataFrame, target: str) -> int:
-    """Append rejected rows with the time they were quarantined."""
+def append_quarantine(spark, df: DataFrame, target: str, batch_id: str) -> int:
+    """Append rejected rows with the time they were quarantined.
+
+    Rows already quarantined for this batch are deleted first, so re-running the
+    same batch replaces them instead of duplicating them (same idea as Bronze).
+    """
+    if spark.catalog.tableExists(target):
+        spark.sql(f"DELETE FROM {target} WHERE _batch_id = :batch_id", args={"batch_id": batch_id})
     n = df.count()
     if n:
         (df.withColumn("_quarantined_at", F.current_timestamp())

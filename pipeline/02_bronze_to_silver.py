@@ -67,7 +67,7 @@ for cfg in load_table_configs(spark):
 
         std = standardise(batch, name)
         passed, rejected = apply_rules(std, RULES.get(name, []))
-        rows_rejected = append_quarantine(rejected, f"{target}_quarantine")
+        rows_rejected = append_quarantine(spark, rejected, f"{target}_quarantine", batch_id)
         rows_warned = passed.filter(F.size("_dq_warnings") > 0).count()
         clean = passed.drop("_dq_warnings")
 
