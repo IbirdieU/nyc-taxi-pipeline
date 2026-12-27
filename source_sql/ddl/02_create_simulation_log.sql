@@ -9,7 +9,7 @@ BEGIN
     CREATE TABLE dbo.simulation_log (
         log_id            BIGINT IDENTITY(1,1) NOT NULL,
         sim_run           NVARCHAR(50)   NOT NULL,   -- e.g. update_20261023_101500
-        change_type       NVARCHAR(50)   NOT NULL,   -- update_tip, bad_negative_fare, ...
+        change_type       NVARCHAR(50)   NOT NULL,   -- update_tip, bad_null_pickup, warn_zero_distance, ...
         trip_id           BIGINT         NOT NULL,
         old_total_amount  DECIMAL(10,2)  NULL,
         new_total_amount  DECIMAL(10,2)  NULL,
