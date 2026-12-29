@@ -1,14 +1,13 @@
 """Silver transformations (src/nyc_taxi/silver.py)."""
 from __future__ import annotations
 
-from datetime import datetime
 from decimal import Decimal
 
 import pytest
 
 from nyc_taxi.silver import (SCHEMAS, assert_unique, dedup_latest, merge_into,
                              silver_name, standardise)
-from tests.factories import trip, trips_df
+from tests.factories import ts, trip, trips_df
 
 
 def test_silver_name_translates_source_columns():
@@ -21,7 +20,7 @@ def test_silver_name_translates_source_columns():
 def test_standardise_renames_casts_and_keeps_lineage(spark):
     bronze_cols = [src for src, _, _ in SCHEMAS["taxi_zones"]]
     bronze = spark.createDataFrame(
-        [("161", "Manhattan", "Midtown Center", "Yellow Zone", "b1", datetime(2026, 1, 1), "extra")],
+        [("161", "Manhattan", "Midtown Center", "Yellow Zone", "b1", ts(2026, 1, 1), "extra")],
         bronze_cols + ["_batch_id", "_ingested_at", "unexpected_column"])
     out = standardise(bronze, "taxi_zones")
     assert out.columns == ["location_id", "borough", "zone", "service_zone", "_batch_id", "_ingested_at"]
@@ -31,11 +30,11 @@ def test_standardise_renames_casts_and_keeps_lineage(spark):
 
 def test_dedup_keeps_latest_version_then_latest_ingestion(spark):
     rows = [
-        trip(trip_id=1, source_updated_at=datetime(2026, 1, 1), total_amount=Decimal("10.00")),
-        trip(trip_id=1, source_updated_at=datetime(2026, 1, 2), total_amount=Decimal("11.00")),
-        trip(trip_id=2, source_updated_at=datetime(2026, 1, 1), _ingested_at=datetime(2026, 1, 5),
+        trip(trip_id=1, source_updated_at=ts(2026, 1, 1), total_amount=Decimal("10.00")),
+        trip(trip_id=1, source_updated_at=ts(2026, 1, 2), total_amount=Decimal("11.00")),
+        trip(trip_id=2, source_updated_at=ts(2026, 1, 1), _ingested_at=ts(2026, 1, 5),
              total_amount=Decimal("20.00")),
-        trip(trip_id=2, source_updated_at=datetime(2026, 1, 1), _ingested_at=datetime(2026, 1, 6),
+        trip(trip_id=2, source_updated_at=ts(2026, 1, 1), _ingested_at=ts(2026, 1, 6),
              total_amount=Decimal("21.00")),
     ]
     out = {r["trip_id"]: r["total_amount"] for r in
@@ -53,7 +52,7 @@ def test_assert_unique(spark):
 def test_merge_into_inserts_updates_only_newer_and_is_idempotent(spark):
     target = "merge_test_trips"
     spark.sql(f"DROP TABLE IF EXISTS {target}")
-    v1, v2 = datetime(2026, 1, 1), datetime(2026, 1, 2)
+    v1, v2 = ts(2026, 1, 1), ts(2026, 1, 2)
 
     first = trips_df(spark, [trip(trip_id=1, source_updated_at=v1), trip(trip_id=2, source_updated_at=v1)])
     assert merge_into(spark, first, target, "trip_id", "source_updated_at") == {"inserted": 2, "updated": 0}

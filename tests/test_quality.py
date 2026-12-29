@@ -1,13 +1,13 @@
 """Data quality rules (src/nyc_taxi/quality.py)."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
 
 from nyc_taxi.quality import RULES, REJECT, WARN, Rule, apply_rules
-from tests.factories import PICKUP, trip, trips_df
+from tests.factories import ts, PICKUP, trip, trips_df
 
 TRIP_RULES = RULES["taxi_trips"]
 
@@ -27,9 +27,9 @@ def test_clean_trip_passes_without_warnings(spark):
 @pytest.mark.parametrize("overrides, rule", [
     ({"pickup_datetime": None}, "pickup_null"),
     ({"dropoff_datetime": PICKUP - timedelta(minutes=20)}, "dropoff_before_pickup"),
-    ({"pickup_datetime": datetime(2002, 12, 31), "dropoff_datetime": datetime(2002, 12, 31, 0, 10)},
+    ({"pickup_datetime": ts(2002, 12, 31), "dropoff_datetime": ts(2002, 12, 31, 0, 10)},
      "pickup_out_of_range"),
-    ({"pickup_datetime": datetime(2052, 2, 10), "dropoff_datetime": datetime(2052, 2, 10, 0, 10)},
+    ({"pickup_datetime": ts(2052, 2, 10), "dropoff_datetime": ts(2052, 2, 10, 0, 10)},
      "pickup_out_of_range"),
     ({"pu_location_id": 999}, "invalid_location_id"),
     ({"do_location_id": 0}, "invalid_location_id"),
@@ -62,9 +62,9 @@ def test_warn_rules_keep_the_row(spark, overrides, rule):
 
 def test_pickup_up_to_one_day_after_insert_is_tolerated(spark):
     """+1 day tolerance for clock skew between the meter and the source system."""
-    created = datetime(2025, 2, 10, 1, 5)
-    meter_fast = trip(pickup_datetime=datetime(2025, 2, 10, 4, 0),
-                      dropoff_datetime=datetime(2025, 2, 10, 4, 15), source_created_at=created)
+    created = ts(2025, 2, 10, 1, 5)
+    meter_fast = trip(pickup_datetime=ts(2025, 2, 10, 4, 0),
+                      dropoff_datetime=ts(2025, 2, 10, 4, 15), source_created_at=created)
     passed, rejected = split(spark, [meter_fast])
     assert rejected == {}
 

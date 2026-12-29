@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 TRIP_SCHEMA = (
@@ -17,8 +17,14 @@ TRIP_SCHEMA = (
 # Column names in schema order (decimal(10,2) contains a comma, so split on "name type" pairs)
 TRIP_COLUMNS = re.findall(r"(\w+) (?:\w+)(?:\(\d+,\d+\))?(?:,|$)", TRIP_SCHEMA)
 
-PICKUP = datetime(2025, 2, 10, 10, 0)
-CREATED = datetime(2026, 10, 22, 12, 0)
+def ts(*args) -> datetime:
+    """UTC-aware datetime. PySpark turns naive datetimes into timestamps with
+    time.mktime (local time zone; fails before 1970 on Windows); aware ones are exact."""
+    return datetime(*args, tzinfo=timezone.utc)
+
+
+PICKUP = ts(2025, 2, 10, 10, 0)
+CREATED = ts(2026, 10, 22, 12, 0)
 ZERO = Decimal("0.00")
 
 

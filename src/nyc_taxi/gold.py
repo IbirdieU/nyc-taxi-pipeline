@@ -70,15 +70,20 @@ def date_key(col: str):
 
 
 def batch_window_start(spark, batch_id: str):
-    """W_old that this batch used for taxi_trips, from its Bronze audit row."""
+    """W_old that this batch used for taxi_trips, from its Bronze audit row.
+
+    Returned as text rendered in the session time zone (UTC) and cast back in Spark,
+    so the value never goes through a Python datetime (whose conversion depends on
+    the machine's local time zone).
+    """
     row = spark.sql(
-        f"SELECT watermark_from FROM {RUNS} "
+        f"SELECT CAST(watermark_from AS STRING) AS w FROM {RUNS} "
         "WHERE batch_id = :batch_id AND table_name = 'taxi_trips' AND layer = 'bronze'",
         args={"batch_id": batch_id},
     ).first()
     if row is None:
         raise ValueError(f"No bronze audit row for taxi_trips in batch {batch_id}")
-    return row["watermark_from"]
+    return row["w"]
 
 
 def build_fact_trips(spark, batch_id: str) -> DataFrame:
@@ -94,8 +99,7 @@ def build_fact_trips(spark, batch_id: str) -> DataFrame:
     w_old = batch_window_start(spark, batch_id)
     trips = spark.table(f"{SILVER}.taxi_trips")
     if w_old is not None:
-        # ISO string cast in the session time zone (UTC), same as the watermark
-        trips = trips.filter(F.col("source_updated_at") > F.lit(w_old.isoformat()).cast("timestamp"))
+        trips = trips.filter(F.col("source_updated_at") > F.lit(w_old).cast("timestamp"))
     duration_s = F.unix_timestamp("dropoff_datetime") - F.unix_timestamp("pickup_datetime")
 
     return trips.select(

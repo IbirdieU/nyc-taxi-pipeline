@@ -1,4 +1,5 @@
 # Local unit tests (pytest). Databricks provides its own runtime; these pins are for a laptop / CI.
+# Needs Java 17 or 21 (PySpark 4.0 does not support Java 23+).
 pyspark==4.0.1
 delta-spark==4.0.0
 pytest==8.3.5

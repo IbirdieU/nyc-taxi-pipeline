@@ -47,7 +47,7 @@ query, audit checks and the watermark commit rules.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements-dev.txt                  # needs Java 17+ for PySpark 4
+pip install -r requirements-dev.txt                  # needs Java 17 or 21 (not 23+)
 pytest                                               # 41 passed, 1 skipped
 NYC_TAXI_TEST_DELTA=1 pytest                         # also runs the Delta MERGE test
 ```

@@ -1,13 +1,13 @@
 """Gold builders (src/nyc_taxi/gold.py), using global temp views instead of catalog tables."""
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 
 import pytest
 
 import nyc_taxi.gold as gold
-from tests.factories import trip, trips_df
+from tests.factories import ts, trip, trips_df
 
 
 @pytest.fixture
@@ -36,22 +36,22 @@ def runs_df(spark, rows):
 
 def test_fact_picks_rows_by_watermark_window_not_batch_id(spark, views):
     """Regression for the NYC-34 bug: rows merged by a failed batch F must reach Gold in retry R."""
-    w_old = datetime(2026, 10, 22, 13, 20, 54)
+    w_old = ts(2026, 10, 22, 13, 20, 54)
     views(runs_df(spark, [("R", "taxi_trips", "bronze", w_old)]), "pipeline_runs")
     views(trips_df(spark, [
         trip(trip_id=1, source_updated_at=w_old, _batch_id="Run1"),                      # already loaded
-        trip(trip_id=2, source_updated_at=datetime(2026, 12, 29, 1, 57), _batch_id="F"),  # left behind
-        trip(trip_id=3, source_updated_at=datetime(2026, 12, 29, 1, 57), _batch_id="R"),
+        trip(trip_id=2, source_updated_at=ts(2026, 12, 29, 1, 57), _batch_id="F"),  # left behind
+        trip(trip_id=3, source_updated_at=ts(2026, 12, 29, 1, 57), _batch_id="R"),
     ]), "taxi_trips")
     picked = sorted(r["trip_id"] for r in gold.build_fact_trips(spark, "R").collect())
     assert picked == [2, 3]
 
 
 def test_fact_columns(spark, views):
-    views(runs_df(spark, [("b1", "taxi_trips", "bronze", datetime(1900, 1, 1))]), "pipeline_runs")
+    views(runs_df(spark, [("b1", "taxi_trips", "bronze", ts(1900, 1, 1))]), "pipeline_runs")
     views(trips_df(spark, [
-        trip(trip_id=1, pickup_datetime=datetime(2025, 1, 31, 23, 30),
-             dropoff_datetime=datetime(2025, 2, 1, 0, 5), payment_type=4,
+        trip(trip_id=1, pickup_datetime=ts(2025, 1, 31, 23, 30),
+             dropoff_datetime=ts(2025, 2, 1, 0, 5), payment_type=4,
              total_amount=Decimal("-11.00")),
         trip(trip_id=2, payment_type=7),
     ]), "taxi_trips")
@@ -64,7 +64,7 @@ def test_fact_columns(spark, views):
 
 
 def test_fact_without_bronze_audit_row_fails(spark, views):
-    views(runs_df(spark, [("other", "taxi_trips", "bronze", datetime(1900, 1, 1))]), "pipeline_runs")
+    views(runs_df(spark, [("other", "taxi_trips", "bronze", ts(1900, 1, 1))]), "pipeline_runs")
     with pytest.raises(ValueError, match="No bronze audit row"):
         gold.build_fact_trips(spark, "missing")
 

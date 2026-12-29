@@ -1,7 +1,9 @@
 """Shared pytest fixtures: one local SparkSession for the whole test run.
 
-The session runs in UTC (both the JVM and Python), like the pipeline, so timestamps
-built from naive Python datetimes mean the same thing everywhere.
+The session runs in UTC, like the pipeline. Test rows use UTC-aware datetimes
+(tests/factories.ts), so results do not depend on the machine's time zone.
+
+PySpark 4.0 runs on Java 17 or 21. Newer Java versions (23+) fail to start Spark.
 
 Delta Lake needs extra jars that are downloaded from Maven on first use. Tests that
 write Delta tables are marked `delta` and only run when NYC_TAXI_TEST_DELTA=1
@@ -10,13 +12,14 @@ write Delta tables are marked `delta` and only run when NYC_TAXI_TEST_DELTA=1
 from __future__ import annotations
 
 import os
-import time
+import sys
 
 import pytest
 
-os.environ["TZ"] = "UTC"
-if hasattr(time, "tzset"):          # not available on Windows
-    time.tzset()
+# Spark starts Python workers with this interpreter. Without it, Windows looks for
+# "python3", which usually does not exist there.
+os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
+os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
 
 DELTA_ENABLED = os.environ.get("NYC_TAXI_TEST_DELTA") == "1"
 
@@ -40,6 +43,8 @@ def spark(tmp_path_factory):
                .config("spark.sql.session.timeZone", "UTC")
                .config("spark.sql.shuffle.partitions", "1")
                .config("spark.ui.enabled", "false")
+               # print a Python traceback if a Python worker crashes
+               .config("spark.python.worker.faulthandler.enabled", "true")
                .config("spark.sql.warehouse.dir", str(tmp_path_factory.mktemp("warehouse"))))
     if DELTA_ENABLED:
         from delta import configure_spark_with_delta_pip
