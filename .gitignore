@@ -1,11 +1,31 @@
 # Databricks
 .databricks/
 
-# Data 
+# Data (source files live in the Unity Catalog volume, never in git)
 *.parquet
 *.csv
 data/
 
-# Local secrets
+# Source documents (reference PDFs, notes)
+src_docs/
+
+# Local secrets (connection details live in the Databricks secret scope)
 .env
+.env.*
 *.secret
+
+# Local scratch work (queries and experiments not meant for the repo)
+scratch/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
