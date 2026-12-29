@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pyspark.sql import DataFrame, Window, functions as F
 
+from .audit import RUNS
 from .config import CATALOG
 from .quality import UNKNOWN_ZONE_IDS
 from .silver import merge_into
@@ -68,10 +69,33 @@ def date_key(col: str):
     return F.date_format(col, "yyyyMMdd").cast("int")
 
 
+def batch_window_start(spark, batch_id: str):
+    """W_old that this batch used for taxi_trips, from its Bronze audit row."""
+    row = spark.sql(
+        f"SELECT watermark_from FROM {RUNS} "
+        "WHERE batch_id = :batch_id AND table_name = 'taxi_trips' AND layer = 'bronze'",
+        args={"batch_id": batch_id},
+    ).first()
+    if row is None:
+        raise ValueError(f"No bronze audit row for taxi_trips in batch {batch_id}")
+    return row["watermark_from"]
+
+
 def build_fact_trips(spark, batch_id: str) -> DataFrame:
-    """One row per trip. Only the Silver rows inserted or updated by this batch."""
+    """One row per trip: every Silver row changed since this batch's W_old.
+
+    Not filtered on _batch_id: if an earlier batch failed after Silver (e.g. in Gold),
+    the watermark did not move, so the retry batch re-reads the same window. Silver's
+    MERGE then skips those rows (same version), and they keep the failed batch's
+    _batch_id, so a _batch_id filter would never send them to Gold. Filtering on the
+    window start catches them; the MERGE version guard below keeps it idempotent.
+    """
     pay_names = F.create_map(*[F.lit(x) for kv in PAYMENT_TYPES.items() for x in kv])
-    trips = spark.table(f"{SILVER}.taxi_trips").filter(F.col("_batch_id") == batch_id)
+    w_old = batch_window_start(spark, batch_id)
+    trips = spark.table(f"{SILVER}.taxi_trips")
+    if w_old is not None:
+        # ISO string cast in the session time zone (UTC), same as the watermark
+        trips = trips.filter(F.col("source_updated_at") > F.lit(w_old.isoformat()).cast("timestamp"))
     duration_s = F.unix_timestamp("dropoff_datetime") - F.unix_timestamp("pickup_datetime")
 
     return trips.select(
