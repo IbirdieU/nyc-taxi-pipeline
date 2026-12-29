@@ -1,0 +1,4 @@
+# Local unit tests (pytest). Databricks provides its own runtime; these pins are for a laptop / CI.
+pyspark==4.0.1
+delta-spark==4.0.0
+pytest==8.3.5

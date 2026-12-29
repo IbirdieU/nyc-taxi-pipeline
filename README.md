@@ -23,7 +23,7 @@ PySpark · Spark SQL · Unity Catalog
 | `pipeline/` | Pipeline notebooks run by the Databricks Job |
 | `src/nyc_taxi/` | Reusable pipeline logic |
 | `analysis/` | Source profiling used to set the data quality rules |
-| `tests/` | Unit tests |
+| `tests/` | Unit tests (pytest, local Spark) |
 
 ## Setup
 1. Create an Azure SQL Database (free offer, auto-pause) and allow Databricks in the firewall.
@@ -37,6 +37,23 @@ sample of each month (~350k trips/month, fixed seed) — see *Lessons learned* f
 
 ## Results
 TODO
+
+## Unit tests
+
+`tests/` runs the pipeline logic on small in-memory DataFrames with a local SparkSession
+(no Databricks, no Azure SQL): data quality rules, Silver standardise / dedup / MERGE,
+Gold builders (including a regression test for the fact watermark window), the extract
+query, audit checks and the watermark commit rules.
+
+```bash
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt                  # needs Java 17+ for PySpark 4
+pytest                                               # 41 passed, 1 skipped
+NYC_TAXI_TEST_DELTA=1 pytest                         # also runs the Delta MERGE test
+```
+
+The Delta test is skipped by default because Delta Lake downloads its jars from Maven
+on first use.
 
 ## Environments and test data
 
