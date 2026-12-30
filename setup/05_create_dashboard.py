@@ -336,13 +336,22 @@ def update(dashboard_id, **kw):
 w.workspace.mkdirs(PARENT)
 serialized = json.dumps(SPEC)
 
-existing = [d for d in w.lakeview.list()
-            if d.display_name == DASHBOARD_NAME and (d.path or "").startswith(PARENT + "/")]
+# Find the dashboard in its workspace folder. lakeview.list() does not return the path,
+# so it cannot tell which folder a dashboard is in; the workspace listing can, and its
+# resource_id is the dashboard id.
+def dashboard_name(obj) -> str:
+    return obj.path.rsplit("/", 1)[-1].removesuffix(".lvdash.json")
+
+existing = [o for o in w.workspace.list(PARENT)
+            if o.object_type is not None and o.object_type.value == "DASHBOARD"
+            and dashboard_name(o) == DASHBOARD_NAME]
 if len(existing) > 1:
     raise RuntimeError(f"{len(existing)} dashboards named '{DASHBOARD_NAME}' in {PARENT}")
+if existing and not existing[0].resource_id:
+    raise RuntimeError(f"Found {existing[0].path} but no dashboard id: update it by hand once")
 
 if existing:
-    dash = update(existing[0].dashboard_id, display_name=DASHBOARD_NAME,
+    dash = update(existing[0].resource_id, display_name=DASHBOARD_NAME,
                   warehouse_id=WAREHOUSE_ID, serialized_dashboard=serialized)
     action = "updated"
 else:
