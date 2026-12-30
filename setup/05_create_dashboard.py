@@ -122,7 +122,10 @@ WHERE {NOT_DEBUG}""",
     "ds_runs": f"""
 SELECT batch_id,
        MIN(start_time) AS started_at,
-       ROUND((unix_timestamp(MAX(end_time)) - unix_timestamp(MIN(start_time))) / 60, 1) AS duration_min,
+       date_format(MIN(start_time), 'MM-dd HH:mm') AS run_label,
+       -- Sum of step durations, not last end - first start: re-running part of a batch
+       -- later (e.g. an idempotency test) would otherwise stretch the run to hours.
+       ROUND(SUM(unix_timestamp(end_time) - unix_timestamp(start_time)) / 60, 1) AS duration_min,
        MAX(CASE WHEN layer = 'bronze' AND table_name = 'taxi_trips' THEN rows_written  END) AS trips_extracted,
        MAX(CASE WHEN layer = 'silver' AND table_name = 'taxi_trips' THEN rows_written  END) AS trips_merged,
        MAX(CASE WHEN layer = 'silver' AND table_name = 'taxi_trips' THEN rows_rejected END) AS rejected,
@@ -168,8 +171,6 @@ for name, sql in DATASETS.items():
 
 USD = {"type": "number-currency", "currencyCode": "USD",
        "abbreviation": "compact", "decimalPlaces": {"type": "max", "places": 2}}
-USD_EXACT = {"type": "number-currency", "currencyCode": "USD",
-             "decimalPlaces": {"type": "exact", "places": 2}}
 PCT = {"type": "number-percent", "decimalPlaces": {"type": "max", "places": 1}}
 COMPACT = {"type": "number-plain", "abbreviation": "compact",
            "decimalPlaces": {"type": "max", "places": 1}}
@@ -241,11 +242,11 @@ business = [
     counter("c_trips", "ds_business_kpi", "trips", "Trips", pos(0, 2, 2, 3), COMPACT),
     counter("c_revenue", "ds_business_kpi", "net_revenue", "Net revenue", pos(2, 2, 2, 3), USD),
     counter("c_rev_trip", "ds_business_kpi", "revenue_per_trip", "Revenue per trip",
-            pos(4, 2, 2, 3), USD_EXACT),
+            pos(4, 2, 2, 3), USD),
     chart("line", "l_trips", "ds_daily", "date", "trips", "Trips per day",
-          pos(0, 5, 3, 6), y_title="Trips"),
+          pos(0, 5, 3, 6), x_title="Date", y_title="Trips"),
     chart("line", "l_revenue", "ds_daily", "date", "net_revenue", "Net revenue per day (USD)",
-          pos(3, 5, 3, 6), y_title="Net revenue"),
+          pos(3, 5, 3, 6), x_title="Date", y_title="Net revenue"),
     chart("bar", "b_zones", "ds_top_zones", "zone", "net_revenue",
           "Top 10 pickup zones by net revenue (USD)", pos(0, 11, 4, 7),
           x_type="categorical", x_title="Zone", y_title="Net revenue", sort_by_y=True),
@@ -256,35 +257,38 @@ business = [
           [("zone", "Zone"), ("borough", "Borough"), ("trips", "Trips"),
            ("net_revenue", "Net revenue"), ("revenue_per_trip", "Revenue per trip"),
            ("revenue_share", "Share of revenue")],
-          "Top zones: many trips or expensive trips?", pos(0, 18, 6, 6)),
+          "Top zones: many trips or expensive trips?", pos(0, 18, 6, 7)),
 ]
 
 pipeline = [
     text("t_pipeline",
          "## Pipeline health\n"
          "One row per job run (batch). A run is COMMITTED only when every check passed and the "
-         "watermark moved; a FAILED run leaves the watermark where it was.", pos(0, 0, 6, 2)),
+         "watermark moved; a FAILED run leaves the watermark where it was. Each row shows the "
+         "latest attempt of a batch: re-running a batch replaces its audit rows.", pos(0, 0, 6, 2)),
     counter("c_committed", "ds_pipeline_kpi", "committed_runs", "Committed runs", pos(0, 2, 2, 3)),
     counter("c_failed", "ds_pipeline_kpi", "failed_runs", "Failed runs", pos(2, 2, 2, 3)),
     counter("c_warn", "ds_pipeline_kpi", "warn_rate", "Trips with a DQ warning",
             pos(4, 2, 2, 3), PCT),
-    chart("bar", "b_extracted", "ds_runs", "started_at", "trips_extracted",
-          "Trips extracted per run", pos(0, 5, 3, 6), y_title="Trips"),
-    chart("bar", "b_duration", "ds_runs", "started_at", "duration_min",
-          "Run duration (minutes)", pos(3, 5, 3, 6), y_title="Minutes"),
+    chart("bar", "b_extracted", "ds_runs", "run_label", "trips_extracted",
+          "Trips extracted per run", pos(0, 5, 3, 6), x_type="categorical",
+          x_title="Run start (UTC)", y_title="Trips"),
+    chart("bar", "b_duration", "ds_runs", "run_label", "duration_min",
+          "Processing time per run (minutes)", pos(3, 5, 3, 6), x_type="categorical",
+          x_title="Run start (UTC)", y_title="Minutes"),
     table("tb_runs", "ds_runs",
           [("started_at", "Started (UTC)"), ("batch_id", "Batch"), ("outcome", "Outcome"),
-           ("duration_min", "Minutes"), ("trips_extracted", "Extracted"),
+           ("duration_min", "Processing min"), ("trips_extracted", "Extracted"),
            ("trips_merged", "Merged"), ("rejected", "Rejected"), ("warned", "Warned"),
            ("w_old", "Window from"), ("w_new", "Window to")],
-          "Run history", pos(0, 11, 6, 7)),
+          "Run history", pos(0, 11, 6, 5)),
     chart("bar", "b_rules", "ds_reject_rules", "rule", "rows", "Rejected rows by rule",
-          pos(0, 18, 3, 6), x_type="categorical", x_title="Rule", y_title="Rows",
+          pos(0, 16, 3, 6), x_type="categorical", x_title="Rule", y_title="Rows",
           sort_by_y=True),
     table("tb_watermarks", "ds_watermarks",
           [("table_name", "Table"), ("last_watermark", "Watermark"),
            ("last_batch_id", "Last batch"), ("updated_at", "Updated (UTC)")],
-          "Current watermarks", pos(3, 18, 3, 6)),
+          "Current watermarks", pos(3, 16, 3, 6)),
 ]
 
 SPEC = {
