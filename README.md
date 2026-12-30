@@ -19,6 +19,7 @@ a Gold star schema, and **moves the watermark only after every layer reconciles*
 [Architecture](#architecture) · [How a run works](#how-a-run-works) ·
 [Data model](#data-model) · [Data quality](#data-quality) ·
 [Reliability](#reliability-idempotency-and-failure-handling) · [Results](#results) ·
+[Dashboard](#dashboard) ·
 [How to run](#how-to-run) · [Unit tests](#unit-tests) ·
 [Environments and test data](#environments-and-test-data) ·
 [Known limitations](#known-limitations) · [Lessons learned](#lessons-learned)
@@ -137,6 +138,26 @@ All numbers are from real runs on the Free Edition workspace.
 | Validation | 18 checks before commit | Silver = fact = daily = zone on rows and net revenue (diff 0); keys unique; every fact row joins to `dim_zone` and `dim_date` |
 | CI | GitHub Actions, every push | **42 passed** in ~41 s |
 
+## Dashboard
+
+An AI/BI dashboard on the Gold and control tables, defined in code (`setup/05_create_dashboard.py`)
+and published from the same notebook. Full export: [`docs/dashboard/nyc_taxi_dashboard.pdf`](docs/dashboard/nyc_taxi_dashboard.pdf).
+
+**Business:** trips, net revenue and revenue per trip; daily trends; top pickup zones; revenue by
+payment type. JFK has fewer trips than Midtown Center but the highest revenue share (11%), because
+an airport trip averages about $77 against about $23.
+
+![Business page](docs/dashboard/business.png)
+
+**Pipeline health:** committed and failed runs, the share of trips with a DQ warning, rows and
+processing time per run, run history with the watermark window, rejected rows by rule, and the
+current watermark. The FAILED run is the forced failure test; the run after it committed with
+the same window and caught up. Processing time is the sum of the steps' own durations from the
+audit log, so it leaves out task start-up: a run the Job reports as 3–4 minutes shows about
+1–1.5 minutes here.
+
+![Pipeline health page](docs/dashboard/pipeline_health.png)
+
 ## Tech stack
 Azure SQL Database (free offer) · Databricks Free Edition (serverless) · Unity Catalog ·
 Delta Lake · PySpark · Spark SQL · Databricks SDK · pytest · GitHub Actions
@@ -147,11 +168,12 @@ Delta Lake · PySpark · Spark SQL · Databricks SDK · pytest · GitHub Actions
 | `source_sql/ddl/` | Source tables in Azure SQL, plus `simulation_log` |
 | `source_sql/simulation/` | Scripts that change source data on purpose (updates, bad rows) |
 | `source_sql/tests/` | Source table tests |
-| `setup/` | One-time Databricks setup, run in order (`00`–`04`); `99` resets dev data |
+| `setup/` | One-time Databricks setup, run in order (`00`–`05`); `99` resets dev data |
 | `pipeline/` | The five notebooks run by the Job |
 | `src/nyc_taxi/` | Pipeline logic: config, source, bronze, quality, silver, gold, validate, watermark, audit |
 | `analysis/` | Source profiling (basis for DQ rules) and simulation checks |
 | `tests/` | Unit tests (pytest, local Spark) |
+| `docs/dashboard/` | Dashboard screenshots and PDF export |
 
 ## How to run
 
@@ -170,6 +192,7 @@ NYC TLC Yellow Taxi Parquet files and zone lookup in a Unity Catalog volume.
    | `setup/02_create_control_tables.sql` | `table_config`, `table_watermarks` (start at `1900-01-01`), `pipeline_runs` |
    | `setup/03_seed_source.py` | Loads one month (widget `month`) as a 10% sample into Azure SQL |
    | `setup/04_create_job.py` | Creates or updates the Job (re-running updates it, no duplicates) |
+   | `setup/05_create_dashboard.py` | Creates or updates the AI/BI dashboard and publishes it |
 
 4. **Run the Job** `nyc-taxi-incremental-pipeline` from Workflows. Check
    `control.pipeline_runs` and `control.table_watermarks` afterwards.
@@ -230,6 +253,9 @@ this means Gold figures demonstrate pipeline correctness, not real business tota
   it should come from configuration so the same code can target dev and prod.
 - **Warnings are counted, not stored per row.** `pipeline_runs.rows_warned` counts rows
   that broke at least one warn rule; the rule names are not kept in Silver.
+- **The audit log keeps the latest attempt of each batch.** Re-running a batch replaces its audit
+  rows, so the idempotency re-run of Test Run 2 shows `0` merged for that batch. A separate
+  append-only attempts table would keep every attempt.
 - **Summaries are fully rebuilt each run.** This is cheap at this size; at larger scale they
   would be rebuilt only for the dates and months touched by the batch.
 
