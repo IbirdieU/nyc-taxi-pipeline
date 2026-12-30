@@ -266,13 +266,16 @@ this means Gold figures demonstrate pipeline correctness, not real business tota
 `fact_trips` first selected its input with `_batch_id = <current batch>`. When a run failed
 after Silver, Silver already held the new versions, stamped with the failed batch's id. On the
 retry, the `MERGE` version guard correctly wrote nothing new to Silver (0 / 0), so the fact
-filter found no rows. The pipeline then reported success while Gold stayed stale.
+filter found no rows. Reconciliation caught the mismatch and refused to commit, but every later
+run hit the same gap, so the watermark would have stayed stuck until someone fixed it by hand. I
+found this while planning the failure test, by tracing what a retry would do.
 
 **Fix:** select fact input by the same window as the extract,
 `source_updated_at > W_old`, where `W_old` is read from the bronze audit row of the batch.
 The window only moves on commit, so a retry always covers the rows of the failed run.
 `test_fact_picks_rows_by_watermark_window_not_batch_id` fails on the old code and passes on the
-new one. The failure was reproduced on Databricks (see *Results*).
+new one. With the fix in place, the forced failure and the recovery run were then run on
+Databricks (see *Results*).
 
 Lesson: in an incremental pipeline, select data by the window the watermark protects, not by
 which run happened to write it.
