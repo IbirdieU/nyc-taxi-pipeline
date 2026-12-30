@@ -1,5 +1,7 @@
 # NYC Taxi Incremental Pipeline
 
+[![tests](https://github.com/IbirdieU/nyc-taxi-pipeline/actions/workflows/tests.yml/badge.svg)](https://github.com/IbirdieU/nyc-taxi-pipeline/actions/workflows/tests.yml)
+
 Incremental Medallion pipeline: Azure SQL → Databricks (Delta Lake) with watermark,
 MERGE, data quality, and audit logging, using NYC TLC Yellow Taxi data.
 
@@ -53,7 +55,8 @@ NYC_TAXI_TEST_DELTA=1 pytest                         # also runs the Delta MERGE
 ```
 
 The Delta test is skipped by default because Delta Lake downloads its jars from Maven
-on first use.
+on first use. GitHub Actions (`.github/workflows/tests.yml`) runs all tests, Delta included,
+on every push and pull request.
 
 ## Environments and test data
 
