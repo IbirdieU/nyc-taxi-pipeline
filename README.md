@@ -19,10 +19,11 @@ a Gold star schema, and **moves the watermark only after every layer reconciles*
 [Architecture](#architecture) · [How a run works](#how-a-run-works) ·
 [Data model](#data-model) · [Data quality](#data-quality) ·
 [Reliability](#reliability-idempotency-and-failure-handling) · [Results](#results) ·
-[Dashboard](#dashboard) ·
-[How to run](#how-to-run) · [Unit tests](#unit-tests) ·
-[Environments and test data](#environments-and-test-data) ·
+[Dashboard](#dashboard) · [How to run](#how-to-run) · [Tests](#tests) ·
 [Known limitations](#known-limitations) · [Lessons learned](#lessons-learned)
+
+**Docs:** [Data catalog](docs/data_catalog.md) · [Testing](docs/testing.md) ·
+[Lessons learned (full)](docs/lessons_learned.md)
 
 ## Architecture
 
@@ -87,31 +88,25 @@ source table means adding a config row, not new code.
 
 ## Data model
 
-| Layer | Tables | Write pattern |
-| --- | --- | --- |
-| Bronze | `taxi_trips`, `taxi_zones` | Append; rows of the same `_batch_id` are deleted first |
-| Silver | `taxi_trips`, `taxi_zones`, `taxi_trips_quarantine` | `MERGE` with version guard (trips), overwrite (zones), delete + append (quarantine) |
-| Gold | `dim_zone`, `dim_date`, `fact_trips` | Overwrite (dims), `MERGE` (fact) |
-| Gold | `daily_trip_summary`, `zone_revenue` | Atomic overwrite from the fact table |
+Gold is a star schema: one fact table, two dimensions, and two summaries aggregated from the fact.
+Columns, keys and counting rules for every table are in the **[data catalog](docs/data_catalog.md)**.
 
-`fact_trips` adds `date_key`, `payment_type_name` and `is_reversal`. TLC records a refund or
-correction as a second row with negative amounts. These rows are kept, so net revenue is
-correct, but they are not counted as trips.
+![Gold star schema](docs/diagrams/gold_star_schema.png)
+
+Lines join the exact columns: crow's foot = many, double bar = exactly one, circle = optional (zero). Drawn with Graphviz from `docs/diagrams/make_diagrams.py`.
+
+TLC records a refund or correction as a second row with negative amounts. These rows are kept
+(`is_reversal = true`) so net revenue is correct, but they are not counted as trips.
 
 ## Data quality
 
-The rules are based on profiling the source (`analysis/01_source_profiling.py`) and live in
-`src/nyc_taxi/quality.py`:
+Rules come from profiling the source (`analysis/01_source_profiling.py`) and live in
+`src/nyc_taxi/quality.py`.
 
 | Level | Count | Effect | Examples |
 | --- | --- | --- | --- |
 | REJECT | 4 | Row goes to quarantine with the names of the rules it failed | dropoff before pickup, pickup out of range, invalid zone id |
-| WARN | 11 | Row is kept, counted in `rows_warned` | negative total, zero distance, trip over 24 h, unknown vendor |
-
-Out-of-range pickups use `pickup > source_created_at + 1 day`: a trip cannot start after the
-row was written, and the extra day allows for clock skew. Flex Fare trips (`payment_type = 0`)
-leave 5 columns NULL by design (540,149 rows in the source), so NULLs are only flagged on
-other payment types.
+| WARN | 11 | Row is kept and counted in `rows_warned` | negative total, zero distance, trip over 24 h, unknown vendor |
 
 ## Reliability: idempotency and failure handling
 
@@ -152,9 +147,7 @@ an airport trip averages about $77 against about $23.
 **Pipeline health:** committed and failed runs, the share of trips with a DQ warning, rows and
 processing time per run, run history with the watermark window, rejected rows by rule, and the
 current watermark. The FAILED run is the forced failure test; the run after it committed with
-the same window and caught up. Processing time is the sum of the steps' own durations from the
-audit log, so it leaves out task start-up: a run the Job reports as 3–4 minutes shows about
-1–1.5 minutes here.
+the same window and caught up.
 
 ![Pipeline health page](docs/dashboard/pipeline_health.png)
 
@@ -167,13 +160,14 @@ Delta Lake · PySpark · Spark SQL · Databricks SDK · pytest · GitHub Actions
 | --- | --- |
 | `source_sql/ddl/` | Source tables in Azure SQL, plus `simulation_log` |
 | `source_sql/simulation/` | Scripts that change source data on purpose (updates, bad rows) |
+| `source_sql/explore/` | Change Tracking walkthrough (exploration, not used by the pipeline) |
 | `source_sql/tests/` | Source table tests |
 | `setup/` | One-time Databricks setup, run in order (`00`–`05`); `99` resets dev data |
 | `pipeline/` | The five notebooks run by the Job |
 | `src/nyc_taxi/` | Pipeline logic: config, source, bronze, quality, silver, gold, validate, watermark, audit |
-| `analysis/` | Source profiling (basis for DQ rules) and simulation checks |
+| `analysis/` | Source profiling (basis for DQ rules), simulation checks, Change Tracking exploration |
 | `tests/` | Unit tests (pytest, local Spark) |
-| `docs/dashboard/` | Dashboard screenshots and PDF export |
+| `docs/` | Data catalog, schema diagrams (Graphviz), testing, full lessons learned, dashboard screenshots and PDF |
 
 ## How to run
 
@@ -201,137 +195,48 @@ NYC TLC Yellow Taxi Parquet files and zone lookup in a Unity Catalog volume.
 6. **Reset (dev only).** `setup/99_reset_pipeline_data.py` with `confirm = RESET`.
    `debug_only` removes debug batches; `full` also clears the audit log and watermarks.
 
-## Unit tests
+## Tests
 
-`tests/` runs the pipeline logic on small in-memory DataFrames with a local SparkSession
-(no Databricks, no Azure SQL): data quality rules, Silver standardise / dedup / MERGE,
-Gold builders (including a regression test for the fact watermark window), the extract
-query, audit checks and the watermark commit rules.
+Unit tests run the pipeline logic on small in-memory DataFrames with a local SparkSession
+(no Databricks, no Azure SQL). GitHub Actions runs all of them, including a Delta `MERGE` test,
+on every push.
 
 ```bash
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements-dev.txt                  # needs Java 17 or 21 (not 23+), Python 3.11
-pytest                                               # 41 passed, 1 skipped
-NYC_TAXI_TEST_DELTA=1 pytest                         # also runs the Delta MERGE test
+pip install -r requirements-dev.txt   # Java 17 or 21, Python 3.11
+pytest                                # 41 passed, 1 skipped (Delta test)
+NYC_TAXI_TEST_DELTA=1 pytest          # all 42, as in CI
 ```
 
-The Delta test is skipped by default because Delta Lake downloads its jars from Maven
-on first use. GitHub Actions (`.github/workflows/tests.yml`) runs all tests, Delta included,
-on every push and pull request.
-
-## Environments and test data
-
-This project runs in a **single development environment**: one Azure SQL database
-(free offer) and one Unity Catalog catalog (`nyc_taxi`) in Databricks Free Edition.
-
-The scripts in `source_sql/simulation/` change source data **on purpose** to test the
-pipeline end to end:
-
-| Script | What it changes | Effect on Gold |
-| --- | --- | --- |
-| `01_update_trips.sql` | +1.00 tip on 1,000 card trips | ~+1,000 USD |
-| `02_insert_bad_rows.sql` | 5 synthetic rows: 3 rejected, 2 warned | 2 extra trips, -6.50 USD |
-
-Every simulated change is logged in `dbo.simulation_log` (`sim_run`, `change_type`,
-`trip_id`), so test rows can be identified in every layer. Together with the 10% sample,
-this means Gold figures demonstrate pipeline correctness, not real business totals.
-
-**In a production setup:**
-- Unit tests run on in-memory DataFrames (no database).
-- End-to-end tests with synthetic data run in a separate dev / staging environment
-  (its own source database and catalog); production holds real data only.
-- The same code is promoted between environments by CI/CD, changing only configuration
-  (catalog name, secrets), e.g. Databricks Asset Bundle targets.
+End-to-end runs use scripts that change the source on purpose (1,000 updated trips, 5 bad rows),
+each change logged in `dbo.simulation_log`. Details, scenarios and how this would be split across
+dev and prod: **[docs/testing.md](docs/testing.md)**.
 
 ## Known limitations
 
-- **Hard deletes are not captured.** Extraction is driven by `updated_at`, and a deleted
-  row has no `updated_at` to read, so a row deleted in the source stays in Silver and
-  Gold. Options: soft deletes in the source (`is_deleted` moves `updated_at`), SQL Server
-  Change Tracking / CDC, or a periodic key reconciliation between source and Silver.
-- **Single environment.** The catalog name is a constant in `src/nyc_taxi/config.py`;
-  it should come from configuration so the same code can target dev and prod.
-- **Warnings are counted, not stored per row.** `pipeline_runs.rows_warned` counts rows
-  that broke at least one warn rule; the rule names are not kept in Silver.
-- **The audit log keeps the latest attempt of each batch.** Re-running a batch replaces its audit
-  rows, so the idempotency re-run of Test Run 2 shows `0` merged for that batch. A separate
-  append-only attempts table would keep every attempt.
-- **Summaries are fully rebuilt each run.** This is cheap at this size; at larger scale they
-  would be rebuilt only for the dates and months touched by the batch.
+- **Hard deletes are not captured.** A deleted source row has no `updated_at` to read, so it
+  stays in Silver and Gold. Fixes: soft deletes, SQL Server Change Tracking or CDC, or a periodic
+  key reconciliation. Change Tracking has been explored (`source_sql/explore/`), not adopted yet.
+- **Single environment.** The catalog name is a constant in `src/nyc_taxi/config.py`; it should
+  come from configuration so the same code can target dev and prod.
+- **Warnings are counted, not stored per row.** The names of warn rules are not kept in Silver.
+- **The audit log keeps the latest attempt of each batch.** The idempotency re-run of Test Run 2
+  replaced its audit rows, so that batch shows `0` merged.
+- **Summaries are fully rebuilt each run.** Cheap at this size; at scale, rebuild only the dates
+  and months touched by the batch.
 
 ## Lessons learned
 
-### A retry could not see rows from the failed run
+Full write-ups with code and numbers: **[docs/lessons_learned.md](docs/lessons_learned.md)**.
 
-`fact_trips` first selected its input with `_batch_id = <current batch>`. When a run failed
-after Silver, Silver already held the new versions, stamped with the failed batch's id. On the
-retry, the `MERGE` version guard correctly wrote nothing new to Silver (0 / 0), so the fact
-filter found no rows. Reconciliation caught the mismatch and refused to commit, but every later
-run hit the same gap, so the watermark would have stayed stuck until someone fixed it by hand. I
-found this while planning the failure test, by tracing what a retry would do.
-
-**Fix:** select fact input by the same window as the extract,
-`source_updated_at > W_old`, where `W_old` is read from the bronze audit row of the batch.
-The window only moves on commit, so a retry always covers the rows of the failed run.
-`test_fact_picks_rows_by_watermark_window_not_batch_id` fails on the old code and passes on the
-new one. With the fix in place, the forced failure and the recovery run were then run on
-Databricks (see *Results*).
-
-Lesson: in an incremental pipeline, select data by the window the watermark protects, not by
-which run happened to write it.
-
-### A timestamp shifted by 7 hours outside the cluster
-
-The window start was read with `.first()` into a Python `datetime`, turned into a string and
-cast back in Spark. Python converted the value with the machine's local time zone, so on a
-UTC+7 laptop the window moved by 7 hours. It went unnoticed on Databricks, which runs in UTC.
-The unit tests found it.
-
-**Fix:** cast the timestamp to a string inside Spark SQL (`CAST(watermark_from AS STRING)`), so
-the value never passes through Python's time zone handling. The Spark session and the tests
-also use UTC.
-
-### Every write must be idempotent, not only the MERGE
-
-Re-running Silver for the same batch doubled the quarantine rows because quarantine was a plain
-append. Every append-style write (bronze, quarantine, audit) now deletes rows with the same
-`_batch_id` first. Retries rely on this.
-
-### Seeding the source: measure the write path before choosing a tool
-
-The source database is seeded from a Databricks notebook (`setup/03_seed_source.py`):
-the files were already in a Unity Catalog volume, Spark could sample and cast types in
-one place, and the notebook reuses the pipeline's secret-scope connection.
-
-The write path turned out to be the bottleneck:
-
-| Step | Rows | Time | Throughput |
-| --- | --- | --- | --- |
-| Seed write, Databricks → Azure SQL (Jan 2025, 10% sample) | 347,501 | 38 min 54 s | ~150 rows/s |
-| Seed write (Feb 2025, 10% sample) | 357,810 | 52 min | ~115 rows/s |
-| Pipeline read, Azure SQL → Bronze (Jan rows) | 347,501 | 19 s | ~18,300 rows/s |
-
-- Databricks Free Edition runs on AWS and the database is on Azure, so every write batch
-  pays cross-cloud round-trip latency.
-- Serverless compute blocks writes through the generic `jdbc` data source, so the seed
-  uses the built-in `sqlserver` connector, which does not accept the bulk-copy option.
-- Doubling write parallelism (4 → 8 concurrent tasks) gave only ~1.4x, while database CPU
-  stayed at 1–2%: the limit was latency, not the database.
-- The pipeline itself only reads from the source, so it was not affected. The source is
-  seeded with a 10% sample per month to keep seeding time reasonable.
-
-**What I would do instead:** the seed stands in for the application that writes trips in
-a real system, so it is not part of the pipeline. For a one-time bulk load I would use a
-path that stays inside one cloud and uses bulk loading:
-
-| Option | Trade-off |
-| --- | --- |
-| Blob Storage + `BULK INSERT` / `OPENROWSET` | Fastest and closest to production practice; needs a storage account and credentials |
-| `bcp` from CSV | Bulk protocol without extra Azure services; needs a Parquet → CSV step and careful date / NULL formats |
-| Local Python with `pyodbc` `fast_executemany` | Simple and scriptable; depends on the local network and an ODBC driver |
-
-Lesson: test the load path on a small sample (e.g. 1%) and measure throughput before
-committing to a tool.
+- **Select by the watermark window, not by batch id.** Gold first picked rows written by the
+  current batch, so after a failed run, retries could never repair Gold and the pipeline would
+  stay stuck. Found while planning the failure test; fixed and covered by a regression test.
+- **Keep timestamps inside Spark.** Passing the window start through a Python `datetime` shifted
+  it by 7 hours on a UTC+7 laptop. Unit tests caught it; Databricks, running in UTC, never would.
+- **Every write must be idempotent, not only the `MERGE`.** A plain append doubled the quarantine
+  on a re-run; every append now deletes rows of the same batch first.
+- **Measure the load path before choosing a tool.** Seeding Azure SQL from Databricks ran at
+  ~150 rows/s (cross-cloud latency), against ~18,000 rows/s for the pipeline's reads.
 
 ## Data source
 [NYC TLC Trip Record Data](https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page),
